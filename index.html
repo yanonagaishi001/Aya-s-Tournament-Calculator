@@ -1,0 +1,974 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Poker Payout Calculator v4</title>
+  <style>
+    :root {
+      --bg:#f8fafc; --card:#ffffff; --text:#0f172a; --muted:#64748b;
+      --border:#cbd5e1; --head:#e2e8f0; --button:#1e293b; --button-text:#fff;
+      --success:#15803d; --warning:#b45309; --error:#b91c1c;
+    }
+    body.dark {
+      --bg:#111827; --card:#1f2937; --text:#f9fafb; --muted:#cbd5e1;
+      --border:#4b5563; --head:#374151; --button:#374151; --button-text:#f9fafb;
+    }
+    body {
+      font-family: Arial, sans-serif; max-width: 1200px; margin: 40px auto;
+      padding: 20px; background: var(--bg); color: var(--text);
+    }
+    h1 { margin-bottom: 6px; }
+    .subhead { color: var(--muted); margin-top: 0; }
+    .box { margin-top: 22px; padding: 16px; background: var(--card); border: 1px solid var(--border); border-radius: 8px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; }
+    label { display:block; font-weight:bold; margin-bottom:5px; }
+    input, select { padding:9px; width:100%; box-sizing:border-box; border:1px solid var(--border); border-radius:6px; background:var(--card); color:var(--text); }
+    button { margin-top:18px; margin-right:8px; padding:10px 16px; font-size:15px; cursor:pointer; border:1px solid var(--border); border-radius:6px; background:var(--button); color:var(--button-text); }
+    table { border-collapse: collapse; margin-top: 22px; width: 100%; background: var(--card); }
+    th, td { border:1px solid var(--border); padding:9px; text-align:right; white-space:nowrap; }
+    th { background: var(--head); }
+    td:first-child, th:first-child { text-align:left; }
+    .summary-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(190px, 1fr)); gap:8px 18px; }
+    .metric strong { display:block; color:var(--muted); font-size:13px; }
+    .metric span { font-size:18px; }
+    .success { color:var(--success); font-weight:bold; }
+    .warning { color:var(--warning); font-weight:bold; }
+    .error { color:var(--error); font-weight:bold; }
+  </style>
+</head>
+
+<body>
+  <h1>Talking Stick Poker Tournament Payout Calculator</h1>
+  <p class="subhead">Can't do math? Me neither, lets use a calculator.</p>
+
+  <div class="box">
+    <div class="grid">
+      <div>
+        <label for="entries">Number of Entries</label>
+        <input type="number" id="entries" value="100" min="1">
+      </div>
+      <div>
+        <label for="buyIn">Total Buy-In</label>
+        <input type="number" id="buyIn" value="125" min="1">
+      </div>
+      <div>
+        <label for="prizePoolAmount">Amount Going to Prize Pool</label>
+        <input type="number" id="prizePoolAmount" value="95" min="1">
+      </div>
+      <div>
+        <label for="percentPaid">Percent of Field Paid</label>
+        <input type="number" id="percentPaid" value="12" min="1" max="50">
+      </div>
+      <div>
+        <label for="minCashMultiplier">Minimum Cash Multiplier</label>
+        <input type="number" id="minCashMultiplier" value="2" min="1" step="0.1">
+      </div>
+      <div>
+        <label for="topHeaviness">Top Heaviness</label>
+        <select id="topHeaviness">
+          <option value="balanced">Balanced</option>
+          <option value="standard" selected>Standard</option>
+          <option value="topHeavy">Top Heavy</option>
+        </select>
+      </div>
+    </div>
+
+    <button onclick="calculatePayouts()">Calculate Payouts</button>
+    <button onclick="toggleDarkMode()">Toggle Dark Mode</button>
+    <button onclick="copyPayoutTable()">Copy Table</button>
+    <button onclick="exportCSV()">Export CSV</button>
+  </div>
+
+  <div id="summary" class="box"></div>
+  <div id="validation" class="box"></div>
+  <div id="results"></div>
+
+<script>
+const FIRST_PLACE_SOFT_MIN = 0.20;
+const FIRST_PLACE_SOFT_MAX = 0.22;
+const FIRST_PLACE_HARD_FLOOR = 0.14;
+const NORMAL_FIELD_FIRST_CAP = 0.24;
+const SMALL_FIELD_FIRST_CAP = 0.32;
+
+function calculatePayouts() {
+  const t = getTournament();
+
+  if (!isValidTournament(t)) {
+    showError("Please enter valid positive numbers.");
+    return;
+  }
+
+  if (t.paidPlaces * t.minCash > t.prizePool) {
+    showError("Prize pool is too small for this minimum cash structure.");
+    return;
+  }
+
+  const bands = generateBands(t.paidPlaces);
+  const payouts = buildPayouts(bands, t);
+
+  displaySummary(t, payouts);
+  validateAndDisplay(payouts, t);
+  displayPayouts(payouts, t);
+}
+
+function getTournament() {
+  const entries = Number(document.getElementById("entries").value);
+  const buyIn = Number(document.getElementById("buyIn").value);
+  const prizePoolAmount = Number(document.getElementById("prizePoolAmount").value);
+  const percentPaid = Number(document.getElementById("percentPaid").value);
+  const minCashMultiplier = Number(document.getElementById("minCashMultiplier").value);
+  const topHeaviness = document.getElementById("topHeaviness").value;
+
+  return {
+    entries,
+    buyIn,
+    prizePoolAmount,
+    percentPaid,
+    minCashMultiplier,
+    topHeaviness,
+    prizePool: Math.round(entries * prizePoolAmount),
+    paidPlaces: Math.ceil(entries * percentPaid / 100),
+    minCash: Math.round(buyIn * minCashMultiplier)
+  };
+}
+
+function isValidTournament(t) {
+  return t.entries > 0 && t.buyIn > 0 && t.prizePoolAmount > 0 && t.percentPaid > 0 && t.minCashMultiplier > 0;
+}
+
+/* -----------------------------
+   BANDS
+----------------------------- */
+
+function generateBands(paidPlaces) {
+  const bands = [];
+
+  for (let p = 1; p <= Math.min(9, paidPlaces); p++) {
+    bands.push({ startPlace: p, endPlace: p, count: 1 });
+  }
+
+  if (paidPlaces <= 9) return bands;
+
+  let ratios;
+
+  if (paidPlaces >= 100) {
+    ratios = [0.031, 0.039, 0.050, 0.064, 0.081, 0.108, 0.125, 0.150, 0.183, 0.228, 0.286, 0.364, 0.464, 0.594, 0.767, 1.000];
+  } else if (paidPlaces <= 12) {
+    ratios = [1.000];
+  } else if (paidPlaces <= 24) {
+    ratios = [0.50, 0.65, 0.82, 1.000];
+  } else if (paidPlaces <= 60) {
+    ratios = [0.25, 0.35, 0.50, 0.67, 0.83, 1.000];
+  } else {
+    ratios = [0.18, 0.25, 0.35, 0.50, 0.67, 0.83, 1.000];
+  }
+
+  let start = 10;
+
+  ratios.forEach(ratio => {
+    if (start > paidPlaces) return;
+
+    let end = Math.round(paidPlaces * ratio);
+    end = Math.max(start, Math.min(end, paidPlaces));
+
+    bands.push({ startPlace: start, endPlace: end, count: end - start + 1 });
+    start = end + 1;
+  });
+
+  return bands;
+}
+
+/* -----------------------------
+   MAIN ENGINE
+----------------------------- */
+
+function buildPayouts(bands, t) {
+  if (bands.length === 1) {
+    return [{ ...bands[0], amount: t.prizePool }];
+  }
+
+  // Large-field tournaments need their own model so 1st place does not collapse.
+  if (t.entries >= 750) {
+    return buildLargeFieldPayouts(bands, t);
+  }
+
+  const best = findBestCurve(bands, t);
+  return best.payouts;
+}
+
+function findBestCurve(bands, t) {
+  const jumpCount = bands.length - 1;
+  const extraPool = t.prizePool - t.paidPlaces * t.minCash;
+
+  const firstJumpRange = getAdaptiveFirstJumpRange(t);
+  const growthRates = getGrowthRates(t);
+  const topBoosts = getTopBoosts(t.topHeaviness);
+
+  let best = null;
+
+  for (let firstJump = firstJumpRange.min; firstJump <= firstJumpRange.max; firstJump += firstJumpRange.step) {
+    for (const growth of growthRates) {
+      for (const topBoost of topBoosts) {
+        let jumps = makeRawJumps(jumpCount, firstJump, growth, topBoost);
+        jumps = scaleJumpsToExtraPool(jumps, bands, extraPool);
+        jumps = normalizeJumps(jumps, t);
+
+        const payouts = payoutsFromJumps(bands, jumps, t);
+        exactBalanceViaTopJump(payouts, bands, jumps, t);
+        cleanOrder(payouts, t);
+
+        const score = scorePayouts(payouts, jumps, t);
+
+        if (!best || score < best.score) {
+          best = { payouts, jumps, score };
+        }
+      }
+    }
+  }
+
+  return best;
+}
+
+function getAdaptiveFirstJumpRange(t) {
+  // Flexible per boss feedback:
+  // $125 normal fields want about 250 -> 285, but large fields can be smaller.
+  // $400 wants about 800 -> 850.
+  // $1100 wants about 2200 -> 2400.
+  let ideal;
+
+  if (t.buyIn <= 125) ideal = 35;
+  else if (t.buyIn <= 400) ideal = 50;
+  else if (t.buyIn <= 1100) ideal = 200;
+  else ideal = Math.round(t.buyIn * 0.18);
+
+  if (t.entries >= 750 && t.buyIn <= 150) ideal = 15;
+  if (t.entries >= 1500 && t.buyIn <= 150) ideal = 10;
+
+  const min = Math.max(5, Math.round(ideal * 0.60));
+  const max = Math.max(min + 5, Math.round(ideal * 1.30));
+  const step = Math.max(1, Math.round((max - min) / 8));
+
+  return { min, max, step };
+}
+
+function getGrowthRates(t) {
+  if (t.entries >= 1500) return [1.04, 1.06, 1.08, 1.10, 1.12, 1.15];
+  if (t.entries >= 750) return [1.06, 1.08, 1.10, 1.12, 1.15, 1.18];
+  return [1.10, 1.14, 1.18, 1.22, 1.26, 1.30, 1.35, 1.40];
+}
+
+function getTopBoosts(mode) {
+  if (mode === "balanced") return [0.85, 0.90, 0.95, 1.00];
+  if (mode === "topHeavy") return [1.05, 1.10, 1.15, 1.20, 1.25];
+  return [0.95, 1.00, 1.05, 1.10, 1.15];
+}
+
+function makeRawJumps(jumpCount, firstJump, growth, topBoost) {
+  const jumps = [];
+  jumps[0] = firstJump;
+
+  for (let i = 1; i < jumpCount; i++) {
+    jumps[i] = jumps[i - 1] * growth;
+  }
+
+  for (let i = 0; i < jumps.length; i++) {
+    const progress = i / Math.max(1, jumps.length - 1);
+    const boost = 1 + (topBoost - 1) * Math.pow(progress, 2);
+    jumps[i] *= boost;
+  }
+
+  return jumps;
+}
+
+function scaleJumpsToExtraPool(jumps, bands, extraPool) {
+  const cost = getJumpCost(bands, jumps);
+  const scale = cost > 0 ? extraPool / cost : 1;
+  return jumps.map(j => Math.max(1, Math.round(j * scale)));
+}
+
+function normalizeJumps(jumps, t) {
+  const fixed = [...jumps];
+  const minJump = getMinimumAllowedJump(t);
+  const minIncrease = getMinimumIncrease(t);
+
+  fixed[0] = Math.max(fixed[0], minJump);
+
+  for (let i = 1; i < fixed.length; i++) {
+    if (fixed[i] < minJump) fixed[i] = minJump;
+
+    // Preference, not huge forced growth.
+    if (fixed[i] < fixed[i - 1]) {
+      fixed[i] = fixed[i - 1];
+    }
+
+    if (fixed[i] - fixed[i - 1] < minIncrease && t.entries < 750) {
+      fixed[i] = fixed[i - 1] + minIncrease;
+    }
+
+    const maxGrowth = t.entries >= 750 ? 1.75 : 1.65;
+    const maxAllowed = Math.round(fixed[i - 1] * maxGrowth);
+    if (fixed[i] > maxAllowed) fixed[i] = maxAllowed;
+  }
+
+  return fixed;
+}
+
+function getMinimumAllowedJump(t) {
+  if (t.entries >= 750 && t.buyIn <= 150) return 5;
+  return Math.max(5, Math.round(t.buyIn * 0.02));
+}
+
+function getMinimumIncrease(t) {
+  if (t.entries >= 750) return 0;
+  if (t.buyIn <= 125) return 3;
+  if (t.buyIn <= 400) return 5;
+  if (t.buyIn <= 1100) return 10;
+  return Math.round(t.buyIn * 0.01);
+}
+
+function payoutsFromJumps(bands, jumps, t) {
+  const payouts = bands.map(b => ({ ...b, amount: t.minCash }));
+  const bottomIndex = payouts.length - 1;
+
+  payouts[bottomIndex].amount = t.minCash;
+
+  let current = t.minCash;
+
+  for (let i = bottomIndex - 1; i >= 0; i--) {
+    const jumpIndex = bottomIndex - i - 1;
+    current += jumps[jumpIndex] || getMinimumAllowedJump(t);
+    payouts[i].amount = current;
+  }
+
+  return payouts;
+}
+
+
+/* -----------------------------
+   LARGE FIELD ENGINE
+   Keeps 1st place at/above 14% and avoids $1-style lower jumps.
+----------------------------- */
+
+function buildLargeFieldPayouts(bands, t) {
+  const payouts = bands.map(b => ({ ...b, amount: t.minCash }));
+  const topCount = Math.min(9, payouts.length);
+
+  applyLargeFieldTopTargets(payouts, topCount, t);
+  applyLargeFieldLowerCurve(payouts, topCount, t);
+
+  balanceLargeField(payouts, t);
+  enforceFirstPlaceHardFloor(payouts, t);
+  repairLargeFieldOrder(payouts, t);
+  balanceLargeField(payouts, t);
+  enforceFirstPlaceHardFloor(payouts, t);
+  repairLargeFieldOrder(payouts, t);
+  finalLargeFieldExactCorrection(payouts, t);
+
+  return payouts;
+}
+
+function applyLargeFieldTopTargets(payouts, topCount, t) {
+  const firstPct = getLargeFieldFirstPct(t);
+  const firstAmount = Math.round(t.prizePool * firstPct);
+  const ratios = getLargeFieldTopRatios(t);
+
+  payouts[0].amount = firstAmount;
+
+  for (let i = 1; i < topCount; i++) {
+    payouts[i].amount = Math.round(firstAmount * ratios[i]);
+  }
+
+  for (let i = topCount - 2; i >= 0; i--) {
+    if (payouts[i].amount <= payouts[i + 1].amount) {
+      payouts[i].amount = payouts[i + 1].amount + 1;
+    }
+  }
+}
+
+function getLargeFieldFirstPct(t) {
+  let pct = 0.16;
+
+  if (t.entries >= 1500) pct = 0.15;
+  if (t.entries >= 2500) pct = 0.14;
+
+  if (t.topHeaviness === "balanced") pct -= 0.01;
+  if (t.topHeaviness === "topHeavy") pct += 0.02;
+
+  return Math.max(FIRST_PLACE_HARD_FLOOR, Math.min(0.22, pct));
+}
+
+function getLargeFieldTopRatios(t) {
+  if (t.topHeaviness === "balanced") {
+    return [1, 0.66, 0.48, 0.355, 0.265, 0.200, 0.153, 0.120, 0.095];
+  }
+
+  if (t.topHeaviness === "topHeavy") {
+    return [1, 0.70, 0.505, 0.370, 0.275, 0.205, 0.158, 0.123, 0.098];
+  }
+
+  return [1, 0.68, 0.490, 0.360, 0.270, 0.202, 0.155, 0.121, 0.096];
+}
+
+function applyLargeFieldLowerCurve(payouts, topCount, t) {
+  if (payouts.length <= topCount) return;
+
+  const lower = payouts.slice(topCount);
+  const bottomIndex = lower.length - 1;
+  lower[bottomIndex].amount = t.minCash;
+
+  const topTotal = payouts.slice(0, topCount).reduce((sum, p) => sum + p.amount * p.count, 0);
+  const lowerBudget = t.prizePool - topTotal;
+  const lowerMinTotal = lower.reduce((sum, p) => sum + p.amount * p.count, 0);
+  const lowerExtra = Math.max(0, lowerBudget - lowerMinTotal);
+
+  if (lower.length <= 1 || lowerExtra <= 0) {
+    writeLowerBackToMain(payouts, lower, topCount);
+    return;
+  }
+
+  let jumps = createLargeFieldLowerJumps(lower, t, lowerExtra);
+
+  let current = t.minCash;
+
+  for (let i = bottomIndex - 1; i >= 0; i--) {
+    const jumpIndex = bottomIndex - i - 1;
+    current += jumps[jumpIndex] || getLargeFieldMinimumJump(t);
+    lower[i].amount = current;
+  }
+
+  const maxLowerTop = payouts[topCount - 1].amount - getLargeFieldMinimumJump(t);
+
+  if (lower[0].amount >= maxLowerTop) {
+    const scale = Math.max(0.05, (maxLowerTop - t.minCash) / Math.max(1, lower[0].amount - t.minCash));
+    current = t.minCash;
+    lower[bottomIndex].amount = t.minCash;
+
+    for (let i = bottomIndex - 1; i >= 0; i--) {
+      const jumpIndex = bottomIndex - i - 1;
+      const scaledJump = Math.max(getLargeFieldMinimumJump(t), Math.round((jumps[jumpIndex] || getLargeFieldMinimumJump(t)) * scale));
+      current += scaledJump;
+      lower[i].amount = current;
+    }
+  }
+
+  writeLowerBackToMain(payouts, lower, topCount);
+}
+
+function createLargeFieldLowerJumps(lower, t, lowerExtra) {
+  const jumpCount = lower.length - 1;
+  const firstJump = getLargeFieldMinimumJump(t);
+  const minIncrease = getLargeFieldMinimumIncrease(t);
+  let jumps = [];
+
+  for (let i = 0; i < jumpCount; i++) {
+    const base = firstJump + i * minIncrease;
+    const curve = Math.pow(i + 1, 1.28);
+    jumps.push(base + curve);
+  }
+
+  const cost = getGroupedJumpCost(lower, jumps);
+  const scale = cost > 0 ? lowerExtra / cost : 1;
+
+  jumps = jumps.map(j => Math.max(firstJump, Math.round(j * scale)));
+
+  for (let i = 1; i < jumps.length; i++) {
+    if (jumps[i] < jumps[i - 1]) {
+      jumps[i] = jumps[i - 1];
+    }
+
+    if (jumps[i] - jumps[i - 1] < minIncrease) {
+      jumps[i] = jumps[i - 1] + minIncrease;
+    }
+
+    const maxAllowed = Math.round(jumps[i - 1] * 1.70);
+    if (jumps[i] > maxAllowed) {
+      jumps[i] = maxAllowed;
+    }
+  }
+
+  return jumps;
+}
+
+function getLargeFieldMinimumJump(t) {
+  if (t.buyIn <= 150) return 8;
+  if (t.buyIn <= 400) return 20;
+  if (t.buyIn <= 1100) return 75;
+  return Math.round(t.buyIn * 0.06);
+}
+
+function getLargeFieldMinimumIncrease(t) {
+  if (t.buyIn <= 150) return 2;
+  if (t.buyIn <= 400) return 4;
+  if (t.buyIn <= 1100) return 12;
+  return Math.round(t.buyIn * 0.01);
+}
+
+function getGroupedJumpCost(groups, jumps) {
+  let total = 0;
+
+  for (let jumpIndex = 0; jumpIndex < jumps.length; jumpIndex++) {
+    let playersAbove = 0;
+
+    for (let i = 0; i < groups.length - jumpIndex - 1; i++) {
+      playersAbove += groups[i].count;
+    }
+
+    total += jumps[jumpIndex] * playersAbove;
+  }
+
+  return total;
+}
+
+function writeLowerBackToMain(payouts, lower, topCount) {
+  for (let i = 0; i < lower.length; i++) {
+    payouts[topCount + i].amount = lower[i].amount;
+  }
+}
+
+function balanceLargeField(payouts, t) {
+  let diff = t.prizePool - getTotalPaid(payouts);
+
+  if (diff > 0) {
+    for (let i = 0; i < payouts.length - 1 && diff > 0; i++) {
+      const maxAllowed = i === 0
+        ? Math.round(t.prizePool * 0.24)
+        : payouts[i - 1].amount - 1;
+
+      const room = maxAllowed - payouts[i].amount;
+      const add = Math.min(room, Math.floor(diff / payouts[i].count));
+
+      if (add > 0) {
+        payouts[i].amount += add;
+        diff -= add * payouts[i].count;
+      }
+    }
+  }
+
+  if (diff < 0) {
+    let remaining = Math.abs(diff);
+
+    for (let i = payouts.length - 2; i >= 1 && remaining > 0; i--) {
+      const floor = Math.max(t.minCash, payouts[i + 1].amount + 1);
+      const room = payouts[i].amount - floor;
+      const remove = Math.min(room, Math.ceil(remaining / payouts[i].count));
+
+      if (remove > 0) {
+        payouts[i].amount -= remove;
+        remaining -= remove * payouts[i].count;
+      }
+    }
+
+    diff = -remaining;
+  }
+
+  payouts[payouts.length - 1].amount = t.minCash;
+}
+
+function enforceFirstPlaceHardFloor(payouts, t) {
+  const floorAmount = Math.round(t.prizePool * FIRST_PLACE_HARD_FLOOR);
+
+  if (payouts[0].amount >= floorAmount) return;
+
+  let needed = floorAmount - payouts[0].amount;
+  payouts[0].amount += needed;
+
+  // Take from top/middle payouts while keeping order.
+  for (let i = payouts.length - 2; i >= 1 && needed > 0; i--) {
+    const floor = Math.max(t.minCash, payouts[i + 1].amount + 1);
+    const roomPerPlayer = payouts[i].amount - floor;
+
+    if (roomPerPlayer <= 0) continue;
+
+    const takePerPlayer = Math.min(roomPerPlayer, Math.floor(needed / payouts[i].count));
+
+    if (takePerPlayer > 0) {
+      payouts[i].amount -= takePerPlayer;
+      needed -= takePerPlayer * payouts[i].count;
+    }
+  }
+
+  // If group sizes prevent exact removal, use individual top spots.
+  for (let i = Math.min(8, payouts.length - 2); i >= 1 && needed > 0; i--) {
+    const floor = Math.max(t.minCash, payouts[i + 1].amount + 1);
+    const room = payouts[i].amount - floor;
+    const take = Math.min(room, needed);
+
+    if (take > 0) {
+      payouts[i].amount -= take;
+      needed -= take;
+    }
+  }
+
+  if (needed > 0) {
+    payouts[0].amount -= needed;
+  }
+
+  payouts[payouts.length - 1].amount = t.minCash;
+}
+
+function repairLargeFieldOrder(payouts, t) {
+  payouts[payouts.length - 1].amount = t.minCash;
+
+  for (let i = payouts.length - 2; i >= 0; i--) {
+    if (payouts[i].amount <= payouts[i + 1].amount) {
+      payouts[i].amount = payouts[i + 1].amount + 1;
+    }
+  }
+}
+
+function finalLargeFieldExactCorrection(payouts, t) {
+  let diff = t.prizePool - getTotalPaid(payouts);
+
+  if (diff === 0) return;
+
+  // Prefer 1st if it stays within cap and order.
+  if (
+    payouts[0].amount + diff <= Math.round(t.prizePool * 0.24) &&
+    payouts[0].amount + diff > payouts[1].amount
+  ) {
+    payouts[0].amount += diff;
+    return;
+  }
+
+  // Otherwise use 2nd if safe.
+  if (
+    payouts.length > 2 &&
+    payouts[1].amount + diff < payouts[0].amount &&
+    payouts[1].amount + diff > payouts[2].amount
+  ) {
+    payouts[1].amount += diff;
+    return;
+  }
+
+  // Final fallback: adjust 1st and warn if validation catches it.
+  payouts[0].amount += diff;
+}
+
+/* -----------------------------
+   EXACT BALANCING
+----------------------------- */
+
+function exactBalanceViaTopJump(payouts, bands, jumps, t) {
+  let diff = t.prizePool - getTotalPaid(payouts);
+  if (diff === 0) return;
+
+  const maxFirst = getMaxFirstAmount(t);
+  const topJumpIndex = jumps.length - 1;
+
+  // Top jump affects only 1st place, so it is the cleanest exact correction.
+  if (payouts[0].amount + diff <= maxFirst && payouts[0].amount + diff > payouts[1].amount) {
+    payouts[0].amount += diff;
+    jumps[topJumpIndex] += diff;
+    return;
+  }
+
+  // Otherwise distribute down the table.
+  if (diff > 0) {
+    for (let i = 0; i < payouts.length - 1 && diff > 0; i++) {
+      const maxAllowed = i === 0 ? maxFirst : payouts[i - 1].amount - 1;
+      const room = maxAllowed - payouts[i].amount;
+      const add = Math.min(room, Math.floor(diff / payouts[i].count));
+
+      if (add > 0) {
+        payouts[i].amount += add;
+        diff -= add * payouts[i].count;
+      }
+    }
+  } else {
+    let remaining = Math.abs(diff);
+
+    for (let i = payouts.length - 2; i >= 1 && remaining > 0; i--) {
+      const floor = Math.max(t.minCash, payouts[i + 1].amount + 1);
+      const room = payouts[i].amount - floor;
+      const remove = Math.min(room, Math.ceil(remaining / payouts[i].count));
+
+      if (remove > 0) {
+        payouts[i].amount -= remove;
+        remaining -= remove * payouts[i].count;
+      }
+    }
+
+    diff = -remaining;
+  }
+
+  diff = t.prizePool - getTotalPaid(payouts);
+
+  if (diff !== 0 && payouts[0].amount + diff <= maxFirst && payouts[0].amount + diff > payouts[1].amount) {
+    payouts[0].amount += diff;
+  }
+
+  payouts[payouts.length - 1].amount = t.minCash;
+}
+
+function cleanOrder(payouts, t) {
+  payouts[payouts.length - 1].amount = t.minCash;
+
+  for (let i = payouts.length - 2; i >= 0; i--) {
+    if (payouts[i].amount <= payouts[i + 1].amount) {
+      payouts[i].amount = payouts[i + 1].amount + 1;
+    }
+  }
+}
+
+function getMaxFirstAmount(t) {
+  if (t.entries < 75) return Math.round(t.prizePool * SMALL_FIELD_FIRST_CAP);
+  return Math.round(t.prizePool * 0.24);
+}
+
+/* -----------------------------
+   SCORING
+----------------------------- */
+
+function scorePayouts(payouts, jumps, t) {
+  const total = getTotalPaid(payouts);
+  const firstPercent = payouts[0].amount / t.prizePool;
+
+  let score = 0;
+
+  score += Math.abs(total - t.prizePool) * 1000000;
+
+  if (payouts[payouts.length - 1].amount !== t.minCash) score += 1000000;
+
+  if (firstPercent < FIRST_PLACE_HARD_FLOOR) {
+    score += (FIRST_PLACE_HARD_FLOOR - firstPercent) * 3000000;
+  }
+
+  if (t.entries >= 75 && firstPercent > 0.24) {
+    score += (firstPercent - 0.24) * 3000000;
+  }
+
+  if (t.entries >= 75) {
+    if (firstPercent < FIRST_PLACE_SOFT_MIN) score += (FIRST_PLACE_SOFT_MIN - firstPercent) * 150000;
+    if (firstPercent > FIRST_PLACE_SOFT_MAX) score += (firstPercent - FIRST_PLACE_SOFT_MAX) * 50000;
+  }
+
+  const minJump = getMinimumAllowedJump(t);
+
+  for (let i = 0; i < jumps.length; i++) {
+    if (jumps[i] < minJump) score += (minJump - jumps[i]) * 10000;
+
+    if (i > 0) {
+      if (jumps[i] < jumps[i - 1]) score += (jumps[i - 1] - jumps[i]) * 50000;
+
+      const growth = jumps[i] / Math.max(1, jumps[i - 1]);
+      if (growth > 1.80) score += (growth - 1.80) * 40000;
+    }
+  }
+
+  return score;
+}
+
+function getJumpCost(bands, jumps) {
+  let total = 0;
+
+  for (let i = 0; i < jumps.length; i++) {
+    total += jumps[i] * getPlayersAboveJump(bands, i);
+  }
+
+  return total;
+}
+
+function getPlayersAboveJump(bands, jumpIndexFromBottom) {
+  const bottomIndex = bands.length - 1;
+  const firstAffected = bottomIndex - jumpIndexFromBottom - 1;
+
+  let total = 0;
+  for (let i = 0; i <= firstAffected; i++) {
+    total += bands[i].count;
+  }
+
+  return total;
+}
+
+/* -----------------------------
+   VALIDATION + DISPLAY
+----------------------------- */
+
+function validateAndDisplay(payouts, t) {
+  const errors = [];
+  const warnings = [];
+  const totalPaid = getTotalPaid(payouts);
+  const firstPercent = payouts[0].amount / t.prizePool;
+  const jumps = getPayJumps(payouts);
+
+  if (totalPaid !== t.prizePool) {
+    errors.push(`Total paid is $${totalPaid.toLocaleString()}, but prize pool is $${t.prizePool.toLocaleString()}.`);
+  }
+
+  if (payouts[payouts.length - 1].amount !== t.minCash) {
+    errors.push(`Minimum cash should be $${t.minCash.toLocaleString()}.`);
+  }
+
+  if (firstPercent < FIRST_PLACE_HARD_FLOOR) {
+    errors.push("1st place is below the 14% hard floor.");
+  }
+
+  if (t.entries >= 75 && firstPercent > 0.24) {
+    errors.push("1st place is above the 24% cap.");
+  }
+
+  for (let i = 0; i < payouts.length - 1; i++) {
+    if (payouts[i].amount <= payouts[i + 1].amount) {
+      errors.push(`${formatRange(payouts[i])} should pay more than ${formatRange(payouts[i + 1])}.`);
+      break;
+    }
+  }
+
+  if (hasTinyJump(jumps, t)) {
+    warnings.push("Some jumps are smaller than ideal, but the calculator avoided $1-style jumps where possible.");
+  }
+
+  let html = errors.length === 0
+    ? `<p class="success">Validation passed: payout table is balanced.</p>`
+    : `<p class="error">Validation issues:</p><ul>${errors.map(e => `<li>${e}</li>`).join("")}</ul>`;
+
+  if (warnings.length > 0) {
+    html += `<p class="warning">Warnings:</p><ul>${warnings.map(w => `<li>${w}</li>`).join("")}</ul>`;
+  }
+
+  document.getElementById("validation").innerHTML = html;
+}
+
+function hasTinyJump(jumps, t) {
+  const threshold = getMinimumAllowedJump(t);
+  return jumps.some(j => j > 0 && j < threshold);
+}
+
+function getPayJumps(payouts) {
+  const jumps = [];
+
+  for (let i = 0; i < payouts.length - 1; i++) {
+    jumps.push(payouts[i].amount - payouts[i + 1].amount);
+  }
+
+  return jumps;
+}
+
+function displaySummary(t, payouts) {
+  const firstPercent = ((payouts[0].amount / t.prizePool) * 100).toFixed(2);
+
+  document.getElementById("summary").innerHTML = `
+    <h2>Summary</h2>
+    <div class="summary-grid">
+      <div class="metric"><strong>Entries</strong><span>${t.entries.toLocaleString()}</span></div>
+      <div class="metric"><strong>Buy-In</strong><span>$${t.buyIn.toLocaleString()}</span></div>
+      <div class="metric"><strong>Prize Pool Contribution</strong><span>$${t.prizePoolAmount.toLocaleString()}</span></div>
+      <div class="metric"><strong>Total Prize Pool</strong><span>$${t.prizePool.toLocaleString()}</span></div>
+      <div class="metric"><strong>Places Paid</strong><span>${t.paidPlaces.toLocaleString()}</span></div>
+      <div class="metric"><strong>Minimum Cash</strong><span>$${t.minCash.toLocaleString()}</span></div>
+      <div class="metric"><strong>1st Place %</strong><span>${firstPercent}%</span></div>
+      <div class="metric"><strong>Adaptive First Jump Range</strong><span>$${getAdaptiveFirstJumpRange(t).min}-$${getAdaptiveFirstJumpRange(t).max}</span></div>
+    </div>
+  `;
+}
+
+function displayPayouts(payouts, t) {
+  let html = `
+    <table>
+      <thead>
+        <tr>
+          <th>Place(s)</th>
+          <th>Payout</th>
+          <th>Pay Jump</th>
+          <th>% of Prize Pool</th>
+          <th>Players</th>
+          <th>Total Paid for Band</th>
+        </tr>
+      </thead>
+      <tbody>
+  `;
+
+  payouts.forEach((payout, index) => {
+    const percent = ((payout.amount / t.prizePool) * 100).toFixed(2);
+    let payJump = "—";
+
+    if (index < payouts.length - 1) {
+      payJump = "$" + (payout.amount - payouts[index + 1].amount).toLocaleString();
+    }
+
+    html += `
+      <tr>
+        <td>${formatRange(payout)}</td>
+        <td>$${payout.amount.toLocaleString()}</td>
+        <td>${payJump}</td>
+        <td>${percent}%</td>
+        <td>${payout.count}</td>
+        <td>$${(payout.amount * payout.count).toLocaleString()}</td>
+      </tr>
+    `;
+  });
+
+  html += `</tbody></table>`;
+  document.getElementById("results").innerHTML = html;
+}
+
+function getTotalPaid(payouts) {
+  return payouts.reduce((sum, p) => sum + p.amount * p.count, 0);
+}
+
+function formatRange(payout) {
+  if (payout.startPlace === payout.endPlace) return formatPlace(payout.startPlace);
+  return `${formatPlace(payout.startPlace)}-${formatPlace(payout.endPlace)}`;
+}
+
+function formatPlace(place) {
+  if (place === 1) return "1st";
+  if (place === 2) return "2nd";
+  if (place === 3) return "3rd";
+  return place + "th";
+}
+
+/* -----------------------------
+   EXTRAS
+----------------------------- */
+
+function toggleDarkMode() {
+  document.body.classList.toggle("dark");
+}
+
+function copyPayoutTable() {
+  const table = document.querySelector("table");
+  if (!table) return alert("Calculate payouts first.");
+
+  let text = "";
+  table.querySelectorAll("tr").forEach(row => {
+    const cells = Array.from(row.querySelectorAll("th, td"));
+    text += cells.map(cell => cell.innerText).join("\t") + "\n";
+  });
+
+  navigator.clipboard.writeText(text);
+  alert("Payout table copied!");
+}
+
+function exportCSV() {
+  const table = document.querySelector("table");
+  if (!table) return alert("Calculate payouts first.");
+
+  let csv = "";
+  table.querySelectorAll("tr").forEach(row => {
+    const cells = Array.from(row.querySelectorAll("th, td"));
+    csv += cells.map(cell => `"${cell.innerText}"`).join(",") + "\n";
+  });
+
+  const blob = new Blob([csv], { type: "text/csv" });
+  const url = URL.createObjectURL(blob);
+
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "payouts.csv";
+  link.click();
+
+  URL.revokeObjectURL(url);
+}
+
+function showError(message) {
+  document.getElementById("summary").innerHTML = "";
+  document.getElementById("results").innerHTML = "";
+  document.getElementById("validation").innerHTML = `<p class="error">${message}</p>`;
+}
+
+calculatePayouts();
+</script>
+</body>
+</html>
