@@ -301,7 +301,7 @@ button.primary:hover{ background: var(--purple-deep); border-color: var(--purple
       </div>
       <div class="slider-row">
         <label for="curve">Payout curve shape</label>
-        <input type="range" id="curve" min="1.3" max="3.4" step="0.1" value="2.2">
+        <input type="range" id="curve" min="1.3" max="10" step="0.1" value="2.2">
         <div class="slider-labels"><span>Flatter</span><span>Standard</span><span>Top-heavy</span></div>
       </div>
     </div>
@@ -346,7 +346,7 @@ function buildTiers(N) {
     const s = Math.min(size, remaining);
     tiers.push(s);
     remaining -= s;
-    size = Math.max(1, Math.ceil(size * 1.6));
+    size = Math.min(25, Math.max(1, Math.ceil(size * 1.3)));
   }
   return tiers;
 }
@@ -359,27 +359,77 @@ function generatePayouts({prizePool, minCash, N, p, inc}) {
     const pay = Math.round(prizePool / N / inc) * inc;
     return {tiers, tierPayout: [pay], sum: pay * N, error: null};
   }
-  const available = prizePool - minCash * N;
-  if (available < 0) {
+  const rawFloor = N * minCash;
+  if (prizePool - rawFloor < 0) {
     return {error: `This prize pool can't cover the $${minCash.toLocaleString()} minimum cash for all ${N} paid places. Increase entries, raise the prize-pool contribution, or lower buy-in.`};
   }
+
+  // Phase 1: a guaranteed-valid skeleton where jumps grow by exactly one
+  // increment each tier - this alone is enough to satisfy every rule.
+  const minJump = i => (T - 1 - i) * inc;
+  let minPayout = new Array(T);
+  minPayout[T - 1] = minCash;
+  for (let i = T - 2; i >= 0; i--) minPayout[i] = minPayout[i + 1] + minJump(i);
+  const minTotal = minPayout.reduce((a, v, i) => a + v * tiers[i], 0);
+  const requiredExtra = prizePool - minTotal;
+  if (requiredExtra < 0) {
+    return {error: `That many pay bands need at least $${minTotal.toLocaleString()} just to keep every jump distinct at $${inc} rounding, but the pool is $${prizePool.toLocaleString()}. Try a finer rounding increment.`};
+  }
+
+  // Phase 2: layer the curve on top of the skeleton as a bonus - since the
+  // skeleton already guarantees strict separation, this is much less fragile
+  // to round than deriving payouts from the curve alone.
   let weightSum = 0;
   for (let i = 0; i < T; i++) weightSum += Math.pow(T - 1 - i, p) * tiers[i];
-  const k = weightSum === 0 ? 0 : available / weightSum;
-  let tierPayout = tiers.map((_, i) => minCash + k * Math.pow(T - 1 - i, p));
-  tierPayout = tierPayout.map(v => Math.round(v / inc) * inc);
-  if (tierPayout[T - 1] < minCash) tierPayout[T - 1] = Math.ceil(minCash / inc) * inc;
+  // small safety shrink so cumulative rounding is very likely to undershoot
+  // the pool rather than overshoot it (undershoot is always safe to fix)
+  const k = (weightSum === 0 ? 0 : requiredExtra / weightSum) * 0.99;
+  const raw = tiers.map((_, i) => minPayout[i] + k * Math.pow(T - 1 - i, p));
 
-  for (let i = T - 3; i >= 0; i--) {
-    const jumpBelow = tierPayout[i + 1] - tierPayout[i + 2];
-    const jumpHere = tierPayout[i] - tierPayout[i + 1];
-    if (jumpHere <= jumpBelow) tierPayout[i] = tierPayout[i + 1] + jumpBelow + inc;
+  // round via cumulative jumps off raw (still monotonic, now with a real floor under it)
+  let tierPayout = new Array(T);
+  tierPayout[T - 1] = Math.max(Math.round(raw[T - 1] / inc) * inc, Math.ceil(minCash / inc) * inc);
+  let prevJump = null;
+  for (let i = T - 2; i >= 0; i--) {
+    const rawJump = raw[i] - raw[i + 1];
+    let roundedJump = Math.round(rawJump / inc) * inc;
+    if (roundedJump < inc) roundedJump = inc;
+    if (prevJump !== null && roundedJump <= prevJump) roundedJump = prevJump + inc;
+    tierPayout[i] = tierPayout[i + 1] + roundedJump;
+    prevJump = roundedJump;
   }
 
   let sum = tierPayout.reduce((a, v, i) => a + v * tiers[i], 0);
-  const diff = prizePool - sum;
-  tierPayout[0] = Math.round(tierPayout[0] + diff / tiers[0]);
+  let diff = prizePool - sum;
+  if (diff >= 0) {
+    // always safe: growing 1st place only helps its jump over 2nd place
+    tierPayout[0] += diff;
+  } else {
+    // rounding overshot the pool - cascade a trim from the top down, each
+    // tier giving up only what it can while staying above the tier below it
+    let remaining = -diff;
+    for (let i = 0; i < T - 1 && remaining > 0; i++) {
+      const currentJump = tierPayout[i] - tierPayout[i + 1];
+      const safeTrim = Math.min(remaining, Math.max(0, currentJump - inc));
+      tierPayout[i] -= safeTrim;
+      remaining -= safeTrim;
+    }
+    if (remaining > 0) {
+      return {error: "This combination of field size, rounding, and curve setting can't produce a valid sheet. Try a finer rounding increment."};
+    }
+  }
   sum = tierPayout.reduce((a, v, i) => a + v * tiers[i], 0);
+
+  let valid = true;
+  for (let i = 0; i < T - 1; i++) if (tierPayout[i] <= tierPayout[i + 1]) valid = false;
+  for (let i = 0; i < T - 2; i++) {
+    const j1 = tierPayout[i] - tierPayout[i + 1], j2 = tierPayout[i + 1] - tierPayout[i + 2];
+    if (j1 <= j2) valid = false;
+  }
+  if (tierPayout[T - 1] < minCash) valid = false;
+  if (!valid) {
+    return {error: "This combination of field size, rounding, and curve setting can't produce a valid sheet. Try a finer rounding increment."};
+  }
 
   return {tiers, tierPayout, sum, error: null};
 }
